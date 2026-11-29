@@ -21,6 +21,7 @@ from web_view import live_html, race_html
 RUN_DIR = "results/run"
 RANDOM_BASELINE = 253     # 무작위로 움직일 때 평균 생존 프레임 (plot.py와 같은 값)
 BEST_IMITATION = "imitate64"   # 게임 상대·레이스에 쓰는 모방 학습 AI (시험 20판에서 가장 잘한 것)
+BEST_COMBO = "ga_from_imitate"  # 모방 학습으로 시작해 유전 알고리즘으로 다듬은 AI (시험 60판에서 가장 잘한 것)
 
 st.set_page_config(page_title="똥피하기", page_icon="💩", layout="wide")
 
@@ -62,6 +63,8 @@ def ai_label(name):
     if name == "run":
         return "유전 알고리즘 AI"
     path = os.path.join("results", name, "best_brain.npz")
+    if name.startswith("ga_from_imitate") and os.path.exists(path):
+        return f"모방 학습 → 유전 알고리즘 (뉴런 {load_brain(path).w['w1'].shape[1]}개)"
     if name.startswith("imitate") and os.path.exists(path):
         b = load_brain(path)
         how = "선생님 행동만 정답" if "teacher" in name else "안전한 행동 다 정답"
@@ -81,8 +84,8 @@ def imitation_runs():
 
 
 def opponents():
-    """게임 상대로 고를 수 있는 AI: 유전 알고리즘 + 모방 학습(뉴런 수가 같은 기본판)"""
-    return ["run"] + ([BEST_IMITATION] if os.path.exists(f"results/{BEST_IMITATION}/best_brain.npz") else [])
+    """게임 상대로 고를 수 있는 AI: 유전 알고리즘 / 모방 학습 / 모방 학습 → 유전 알고리즘"""
+    return ["run"] + [n for n in (BEST_IMITATION, BEST_COMBO) if os.path.exists(f"results/{n}/best_brain.npz")]
 
 
 st.title("💩 똥피하기 AI")
@@ -130,11 +133,16 @@ with tab_race:
                                     format_func=lambda g: f"{g}세대")
             with_imitate = BEST_IMITATION in opponents() and st.checkbox(
                 "모방 학습 AI도 같이 달리기", help="같은 크기의 뇌로, 유전 알고리즘 대신 계획자를 따라 배운 AI")
+            with_combo = BEST_COMBO in opponents() and st.checkbox(
+                "모방 학습 → 유전 알고리즘 AI도 같이 달리기",
+                help="모방 학습 AI를 출발점으로 유전 알고리즘 150세대를 더 돌린 AI")
             st.caption("AI의 눈과 뇌: " + load_brain(snaps[-1][1]).describe())
         with left:
             entries = [(f"{g}세대", load_brain(p)) for g, p in snaps if g in picked]
             if with_imitate:
                 entries.append(("모방 학습", load_brain(f"results/{BEST_IMITATION}/best_brain.npz")))
+            if with_combo:
+                entries.append(("모방→유전", load_brain(f"results/{BEST_COMBO}/best_brain.npz")))
             if entries:
                 st.iframe(race_html(entries), height=740)
             else:
@@ -195,6 +203,22 @@ with tab_graph:
             "- **가장 오래 버티는 행동은 다 정답**으로 바꾸자 3배 이상 좋아졌다 (뉴런 64개: 약 27초). "
             "그래도 결정적 순간 정답률이 98%에서 멈춰, 한 판에 수백 번 오는 결정적 순간 중 몇 번은 틀리고 죽는다. "
             "'오래 살기'를 직접 점수로 쓰는 유전 알고리즘(약 38초)을 넘지는 못했다.")
+
+    combos = sorted(os.path.basename(os.path.dirname(p)) for p in glob.glob("results/ga_from_imitate*/log.csv"))
+    if combos and os.path.exists(os.path.join(RUN_DIR, "log.csv")):
+        st.subheader("모방 학습 + 유전 알고리즘: 둘을 합치면?")
+        speed = pd.DataFrame({ai_label(n): read_log(f"results/{n}")["validation"].cummax() for n in ["run"] + combos})
+        speed = speed.rename(columns={"유전 알고리즘 AI": "유전 알고리즘만 (무작위 뇌에서 시작)"}).loc[:150]
+        lines(speed, ["#9e9e9e", "#e53935", "#8e24aa", "#fb8c00"][:len(speed.columns)],
+              y_title="처음 보는 판 시험, 그때까지 최고 (초)")
+        st.markdown(
+            "모방 학습 AI를 출발점으로 유전 알고리즘을 150세대 더 돌렸다 "
+            "(`python train.py --init results/imitate/best_brain.npz --mutation-scale 0.1 --mutation-rate 0.05`). "
+            "모방 학습으로 만든 뇌는 가중치가 작아서, 돌연변이도 작게 해야 배운 것이 망가지지 않는다.\n\n"
+            "- **훨씬 빨리 배운다**: 10세대 만에 약 38초 (무작위 뇌에서 시작하면 약 22초).\n"
+            "- **더 꾸준하다**: 처음 보는 60판 중 가장 못한 10%가 31.5초 (유전 알고리즘만: 22.0초).\n"
+            "- **평균은 조금 높지만 운 차이 정도다**: 44.2초 ± 1.4 vs 41.5초 ± 1.7. "
+            "결국 둘 다 비슷한 높이(검증 약 48초)에서 멈췄다.")
 
     oracle_path = "results/oracle.csv"
     if os.path.exists(oracle_path):

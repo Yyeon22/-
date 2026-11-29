@@ -55,7 +55,7 @@ def play_many(pool, brains, seeds, max_frames):
     return list(pool.map(_play, jobs)) if pool else [_play(j) for j in jobs]
 
 
-def next_generation(brains, fitness, rng, n_elite, parent_ratio, mutation_rate):
+def next_generation(brains, fitness, rng, n_elite, parent_ratio, mutation_rate, mutation_scale=0.5):
     order = np.argsort(fitness)[::-1]                    # 점수 높은 순
     ranked = [brains[i] for i in order]
     n_parents = max(2, int(len(brains) * parent_ratio))
@@ -65,7 +65,7 @@ def next_generation(brains, fitness, rng, n_elite, parent_ratio, mutation_rate):
     while len(new) < len(brains):
         a, b = rng.choice(n_parents, 2, replace=False)
         child = parents[a].crossover(parents[b], rng)
-        child.mutate(rng, mutation_rate)
+        child.mutate(rng, mutation_rate, mutation_scale)
         new.append(child)
     return new, ranked[0]
 
@@ -128,6 +128,8 @@ def main():
     ap.add_argument("--elite", type=int, default=5)
     ap.add_argument("--parent-ratio", type=float, default=0.2)
     ap.add_argument("--mutation-rate", type=float, default=0.1)
+    ap.add_argument("--mutation-scale", type=float, default=0.5,
+                    help="돌연변이 크기 (가중치에 더하는 무작위 값의 표준편차). 이미 학습된 뇌를 다듬을 땐 작게")
     ap.add_argument("--max-frames", type=int, default=6000, help="한 판 최대 길이 (60프레임 = 1초)")
     ap.add_argument("--games", type=int, default=3, help="실력을 잴 때 몇 판의 평균을 낼지")
     ap.add_argument("--val-games", type=int, default=10,
@@ -163,7 +165,7 @@ def main():
         brains = [start.copy()]
         while len(brains) < args.population:
             child = start.copy()
-            child.mutate(rng, args.mutation_rate)
+            child.mutate(rng, args.mutation_rate, args.mutation_scale)
             brains.append(child)
     else:
         eye = Eye(make_offsets(args.sensors, args.spacing), args.look, args.soft, not args.no_memory)
@@ -205,7 +207,7 @@ def main():
             write_log(out_dir, log)          # 매 세대 저장 (도중에 꺼져도 기록이 남게)
 
             brains, _ = next_generation(brains, fitness, rng, args.elite,
-                                        args.parent_ratio, args.mutation_rate)
+                                        args.parent_ratio, args.mutation_rate, args.mutation_scale)
     except KeyboardInterrupt:
         print("중단됨 - 지금까지 결과를 저장합니다.")
     finally:
