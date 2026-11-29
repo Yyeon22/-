@@ -81,15 +81,20 @@ function stageFlash(g) {      // 스테이지가 오르면 1초간 알림
 const sec = frames => (frames / 60).toFixed(1) + '초';
 
 // ---------------- game.py 규칙을 그대로 옮긴 것 ----------------
-// (g.items가 true일 때만 아이템이 나온다 = 웹 '혼자 하기' 전용. 꺼져 있으면 game.py와 완전히 같다)
-const ITEM_EVERY = 480, ITEM_SIZE = 32, ITEM_TIME = 180;      // 8초마다 아이템, 효과 3초
+// 아이템 (웹 전용): g.kinds에 적힌 종류만 나온다. 비어 있으면 아이템 없음 = game.py와 완전히 같다.
+//   🛡️ shield = 먹은 선수만 3초 무적 · ⚡ speed = 먹은 선수만 3초간 1.5배 빠르게 (AI 대결용)
+//   ⏳ slow   = 3초간 모든 똥이 느려짐 (혼자 하기용: 똥은 모두가 같이 피하니 '나만 느리게'는 없다)
+const ITEM_EVERY = 480, ITEM_SIZE = 32, ITEM_TIME = 180, ITEM_FALL = 3;   // 8초마다 아이템, 효과 3초
+const SPEED_BOOST = 1.5;
+const ITEM_ICON = {shield: '🛡️', slow: '⏳', speed: '⚡'};
 function box(x, y, w, h) { return [Math.trunc(x), Math.trunc(y), Math.trunc(w), Math.trunc(h)]; }
 function overlaps(a, b) { return a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]; }
-function newPlayer() { return {x: C.W / 2 - C.PW / 2, y: C.H - C.PH - 10, alive: true, score: 0, last: 0}; }
-function makeGame(n, items) {
+function newPlayer() { return {x: C.W / 2 - C.PW / 2, y: C.H - C.PH - 10, alive: true, score: 0, last: 0, fx: {shield: 0, speed: 0}}; }
+function makeGame(n, kinds) {
   return {players: Array.from({length: n}, newPlayer), poops: [], frame: 0,
-          items: !!items, drops: [], fx: {shield: 0, slow: 0}, events: []};
+          kinds: kinds || [], drops: [], fx: {slow: 0}, events: []};
 }
+const playerSpeed = pl => C.SPEED * (pl.fx.speed > 0 ? SPEED_BOOST : 1);
 function stageOf(g) { return Math.floor(g.frame / C.STAGE) + 1; }
 function hitDist(size) { return ((C.PW - 12) + (size - 8)) / 2; }
 function allDead(g) { return g.players.every(p => !p.alive); }
@@ -103,33 +108,45 @@ function step(g, actions) {
     g.poops.push({x: Math.random() * (C.W - size), y: -size, size,
                   speed: C.V0 + C.VSTEP * st + Math.random() * C.VRAND});
   }
-  if (g.items && g.frame % ITEM_EVERY === 0)
-    g.drops.push({x: Math.random() * (C.W - ITEM_SIZE), y: -ITEM_SIZE, kind: Math.random() < 0.5 ? 'shield' : 'slow'});
-  g.fx.shield = Math.max(0, g.fx.shield - 1); g.fx.slow = Math.max(0, g.fx.slow - 1);
+  if (g.kinds.length && g.frame % ITEM_EVERY === 0)
+    g.drops.push({x: Math.random() * (C.W - ITEM_SIZE), y: -ITEM_SIZE,
+                  kind: g.kinds[Math.floor(Math.random() * g.kinds.length)]});
+  g.fx.slow = Math.max(0, g.fx.slow - 1);
+  g.players.forEach(pl => { pl.fx.shield = Math.max(0, pl.fx.shield - 1); pl.fx.speed = Math.max(0, pl.fx.speed - 1); });
   const slow = g.fx.slow > 0 ? 0.5 : 1;
   g.poops.forEach(p => p.y += p.speed * slow);
   g.poops = g.poops.filter(p => p.y < C.H);
-  g.drops.forEach(d => d.y += 3);
+  g.drops.forEach(d => d.y += ITEM_FALL);
   g.drops = g.drops.filter(d => d.y < C.H);
   const boxes = g.poops.map(p => box(p.x + 4, p.y + 6, p.size - 8, p.size - 8));
   g.players.forEach((pl, n) => {
     if (!pl.alive) return;
     pl.last = actions[n];
-    if (actions[n] === 1) pl.x -= C.SPEED; else if (actions[n] === 2) pl.x += C.SPEED;
+    if (actions[n] === 1) pl.x -= playerSpeed(pl); else if (actions[n] === 2) pl.x += playerSpeed(pl);
     pl.x = Math.max(0, Math.min(C.W - C.PW, pl.x));
     const me = box(pl.x + 6, pl.y + 8, C.PW - 12, C.PH - 8);
     g.drops = g.drops.filter(d => {
       if (!overlaps(me, box(d.x, d.y, ITEM_SIZE, ITEM_SIZE))) return true;
-      g.fx[d.kind] = ITEM_TIME; g.events.push('item'); return false;
+      if (d.kind === 'slow') g.fx.slow = ITEM_TIME; else pl.fx[d.kind] = ITEM_TIME;   // 먹은 선수에게만
+      g.events.push('item'); return false;
     });
-    if (g.fx.shield === 0 && boxes.some(b => overlaps(me, b))) { pl.alive = false; g.events.push('dead'); }
+    if (pl.fx.shield === 0 && boxes.some(b => overlaps(me, b))) { pl.alive = false; g.events.push('dead'); }
     else pl.score++;
   });
 }
 function drawItems(g) {
   ctx.font = `${ITEM_SIZE - 4}px sans-serif`; ctx.textBaseline = 'top';
-  g.drops.forEach(d => ctx.fillText(d.kind === 'shield' ? '🛡️' : '⏳', d.x, d.y));
+  g.drops.forEach(d => ctx.fillText(ITEM_ICON[d.kind], d.x, d.y));
   ctx.textBaseline = 'alphabetic';
+}
+function drawEffects(pl) {      // 무적 = 파란 테두리, 빠르게 = 노란 테두리 (끝날 때쯤 깜빡임)
+  [['shield', '#2196f3', 30], ['speed', '#ffb300', 25]].forEach(([k, color, r]) => {
+    const t = pl.fx[k];
+    if (t > 0 && (t > 45 || t % 10 < 5)) {
+      ctx.strokeStyle = color; ctx.lineWidth = 3; ctx.beginPath();
+      ctx.arc(pl.x + C.PW / 2, pl.y + C.PH / 2, r, 0, Math.PI * 2); ctx.stroke();
+    }
+  });
 }
 
 // ---------------- brain.py의 눈(센서)과 뇌(신경망)를 그대로 옮긴 것 ----------------
@@ -158,6 +175,44 @@ function act(W, obs) {
   const out = W.b2.map((b, k) => hidden.reduce((s, h, j) => s + h * W.w2[j][k], b));
   let best = 0; out.forEach((v, k) => { if (v > out[best]) best = k; });
   return best;
+}
+
+// ---------------- AI의 아이템 선호계수 (웹 전용, 학습된 뇌 위에 얹는 규칙) ----------------
+// 선호계수 w = 1 − (가로 거리 / 선호 거리 R): 바로 위면 1, R 이상 떨어지면 0.
+// 아이템이 내 높이를 지나가기 전에 닿을 수 없으면 w = 0 (못 먹는 아이템은 무시).
+const ITEM_RANGE = 160;                                  // 선호 거리 R (px)
+const CATCH = (ITEM_SIZE + (C.PW - 12)) / 2;             // 가운데끼리 이만큼 가까우면 먹힌다
+function itemPreference(g, pl) {
+  let best = null;
+  for (const d of g.drops) {
+    const dx = d.x + ITEM_SIZE / 2 - (pl.x + C.PW / 2), dist = Math.abs(dx);
+    const deadline = (pl.y + C.PH - d.y) / ITEM_FALL;    // 아이템이 내 몸을 다 지나가기까지 남은 프레임
+    const need = Math.max(0, dist - CATCH + 1) / playerSpeed(pl);   // 거기까지 가는 데 필요한 프레임
+    const w = deadline <= 0 || need > deadline ? 0 : Math.max(0, 1 - dist / ITEM_RANGE);
+    if (w > 0 && (!best || w > best.w)) best = {item: d, w, dx};
+  }
+  return best;
+}
+// 신경망이 고른 행동이 기본. 가장 끌리는 아이템 쪽 칸의 위험도보다 선호계수가 크면 그쪽으로 간다.
+function aiAction(g, pl, AI) {
+  const obs = observe(g, pl, AI.eye), base = act(AI.w, obs);
+  const pref = itemPreference(g, pl);
+  if (!pref) return base;
+  const dir = Math.abs(pref.dx) <= C.SPEED / 2 ? 0 : pref.dx < 0 ? 1 : 2;     // 정지 / 왼쪽 / 오른쪽
+  const want = dir === 0 ? 0 : dir === 1 ? -30 : 30;                          // 그 방향의 센서
+  let i = 0;
+  AI.eye.offsets.forEach((off, k) => { if (Math.abs(off - want) < Math.abs(AI.eye.offsets[i] - want)) i = k; });
+  const danger = obs[1 + i];
+  return pref.w > danger ? dir : base;
+}
+function drawPreference(g, pl) {   // AI가 노리는 아이템: 점선(진할수록 끌림)과 선호계수
+  const pref = itemPreference(g, pl);
+  if (!pref) return;
+  const ax = pl.x + C.PW / 2, ay = pl.y, ix = pref.item.x + ITEM_SIZE / 2, iy = pref.item.y + ITEM_SIZE;
+  ctx.globalAlpha = 0.25 + 0.75 * pref.w; ctx.strokeStyle = '#e63c3c'; ctx.lineWidth = 2; ctx.setLineDash([6, 5]);
+  ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(ix, iy); ctx.stroke(); ctx.setLineDash([]);
+  ctx.fillStyle = '#c81e1e'; ctx.font = 'bold 13px sans-serif'; ctx.textAlign = 'center';
+  ctx.fillText(`선호 ${pref.w.toFixed(2)}`, ix, pref.item.y - 6); ctx.textAlign = 'left'; ctx.globalAlpha = 1;
 }
 
 // 컴퓨터 화면 주사율과 상관없이 1초에 60번(× 배속) 게임을 진행한다
@@ -202,7 +257,7 @@ def _brain_js(brain):
 LIVE_SCRIPT = r"""
 const AI = __AI__;
 const BEST_KEY = 'poop-dodge-best';
-let vs = true, game = null, started = false, keys = {left: false, right: false}, dragX = null;
+let vs = true, vsItems = false, game = null, started = false, keys = {left: false, right: false}, dragX = null;
 let best = 0, newRecord = false, muted = false, audio = null;
 try { best = Number(localStorage.getItem(BEST_KEY)) || 0; } catch (e) {}   // 저장이 막힌 곳이면 그냥 0
 
@@ -223,7 +278,8 @@ function unlockAudio() {      // 브라우저는 클릭한 뒤에만 소리를 �
   try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch (e) {}
 }
 
-function newGame() { return makeGame(vs ? 2 : 1, !vs); }       // 아이템은 혼자 하기에서만
+// 혼자 하기: 🛡️·⏳ 항상 / AI 대결: 🎁 버튼으로 켤 때만 🛡️·⚡ (효과는 먹은 선수만)
+function newGame() { return makeGame(vs ? 2 : 1, vs ? (vsItems ? ['shield', 'speed'] : []) : ['shield', 'slow']); }
 const ai = () => vs ? game.players[0] : null;
 const me = () => vs ? game.players[1] : game.players[0];
 
@@ -238,7 +294,7 @@ function humanAction() {
 }
 function tick() {
   if (!started || allDead(game)) return;
-  const a = ai(), actions = vs ? [a.alive ? act(AI.w, observe(game, a, AI.eye)) : 0, humanAction()] : [humanAction()];
+  const a = ai(), actions = vs ? [a.alive ? aiAction(game, a, AI) : 0, humanAction()] : [humanAction()];
   const wasAlive = me().alive;
   step(game, actions);
   const ev = game.events; game.events = [];
@@ -255,25 +311,25 @@ function render() {
   game.poops.forEach(p => drawPoop(p.x, p.y, p.size));
   drawItems(game);
   const a = ai(), m = me();
-  if (a && a.alive) { drawSensors(a.x, a.y, AI.eye.offsets, observe(game, a, AI.eye).slice(1)); drawPlayer(a.x, a.y, '#e63c3c', 1); }
-  if (m.alive) {
-    if (game.fx.shield > 0) {                       // 무적: 방패 테두리 (끝날 때쯤 깜빡임)
-      if (game.fx.shield > 45 || game.fx.shield % 10 < 5) {
-        ctx.strokeStyle = '#2196f3'; ctx.lineWidth = 3; ctx.beginPath();
-        ctx.arc(m.x + C.PW / 2, m.y + C.PH / 2, 30, 0, Math.PI * 2); ctx.stroke();
-      }
-    }
-    drawPlayer(m.x, m.y, '#ffc83c', 1);
+  if (a && a.alive) {
+    drawPreference(game, a);
+    drawSensors(a.x, a.y, AI.eye.offsets, observe(game, a, AI.eye).slice(1));
+    drawEffects(a); drawPlayer(a.x, a.y, '#e63c3c', 1);
   }
+  if (m.alive) { drawEffects(m); drawPlayer(m.x, m.y, '#ffc83c', 1); }
   const lines = [`스테이지 ${stageOf(game)}`];
   if (a) lines.push(`AI ${sec(a.score)}`);
   lines.push(`나 ${sec(m.score)}`);
   if (!vs) lines.push(`최고 기록 ${sec(best)}`);
-  if (game.fx.shield > 0) lines.push(`🛡️ 무적 ${Math.ceil(game.fx.shield / 60)}`);
+  const effects = (who, pl) => ['shield', 'speed'].filter(k => pl.fx[k] > 0)
+    .forEach(k => lines.push(`${who}${ITEM_ICON[k]} ${k === 'shield' ? '무적' : '빠르게'} ${Math.ceil(pl.fx[k] / 60)}`));
+  if (a) effects('AI ', a);
+  effects(vs ? '나 ' : '', m);
   if (game.fx.slow > 0) lines.push(`⏳ 느리게 ${Math.ceil(game.fx.slow / 60)}`);
   hud(lines);
   if (started && !allDead(game)) stageFlash(game);
-  if (!started) banner('클릭해서 시작', vs ? '← → 키, 버튼, 또는 화면을 끌어서 이동' : '🛡️ 무적, ⏳ 느리게 아이템을 먹어 보세요');
+  if (!started) banner('클릭해서 시작', !vs ? '🛡️ 무적, ⏳ 느리게 아이템을 먹어 보세요'
+                        : vsItems ? '🛡️ 무적, ⚡ 빠르게 · AI도 가까운 아이템을 노린다' : '← → 키, 버튼, 또는 화면을 끌어서 이동');
   else if (allDead(game)) {
     if (newRecord) banner('🎉 신기록!', `${sec(best)} · 클릭 또는 R 키로 다시 시작`);
     else banner(!a ? '게임 오버' : m.score > a.score ? '내가 이겼다!' : m.score < a.score ? 'AI 승리!' : '무승부',
@@ -306,16 +362,26 @@ function hold(id, k) {
   ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => b.addEventListener(ev, () => keys[k] = false));
 }
 hold('left', 'left'); hold('right', 'right');
+const itemsBtn = document.getElementById('items');
+function showItemsBtn() {        // 🎁 버튼은 AI 대결에서만 (혼자 하기는 늘 아이템이 나온다)
+  itemsBtn.style.display = vs ? '' : 'none';
+  itemsBtn.textContent = vsItems ? '🎁 아이템: 켬' : '🎁 아이템: 끔';
+  itemsBtn.classList.toggle('on', vsItems);
+}
+itemsBtn.onclick = () => { vsItems = !vsItems; started = false; game = newGame(); showItemsBtn(); };
 document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => {
   vs = b.dataset.mode === 'vs'; started = false; game = newGame();
   document.querySelectorAll('[data-mode]').forEach(x => x.classList.toggle('on', x === b));
+  showItemsBtn();
 });
+showItemsBtn();
 document.getElementById('mute').onclick = e => { muted = !muted; e.target.textContent = muted ? '🔇' : '🔊'; };
 game = newGame();
 runLoop(tick, render, () => 1);
 """
 
 LIVE_BODY = """<div class="bar"><button data-mode="vs" class="on">🤖 AI와 대결</button><button data-mode="solo">🙂 혼자 하기</button>
+<button id="items" title="AI 대결에서 아이템 켜기/끄기">🎁 아이템: 끔</button>
 <button id="mute" title="소리 켜기/끄기">🔊</button></div>
 <canvas id="cv" width="480" height="640" tabindex="0"></canvas>
 <div class="bar"><button id="left" style="font-size:22px;padding:10px 40px">◀</button>
