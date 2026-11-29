@@ -9,12 +9,12 @@ AI는 얼마나 잘하고 있는 걸까? 세 선수를 같은 판에서 비교�
 2) 계획자 (planner): AI와 똑같이 '지금 화면에 보이는 똥'만 안다 (새로 나올 똥은 모름).
    매 프레임 세 행동(정지/왼쪽/오른쪽)마다 위와 같은 계산으로 1.5초 앞을 내다보고
    가장 오래, 가장 넓게 살아남는 행동을 고른다. = 같은 정보로 얼마나 잘할 수 있나.
-3) AI: 유전 알고리즘으로 학습한 신경망.
+3) AI들: results/이름/best_brain.npz (run = 유전 알고리즘, imitate = 모방 학습 …)
 
-    python oracle.py                       # 20판: 신 vs AI
-    python oracle.py --planner             # 계획자도 같이 (느림: 판마다 수십 초)
-    python oracle.py --games 50 --brain results/exp_old/best_brain.npz
+    python oracle.py                                   # 20판: 신 vs 유전 알고리즘 AI
+    python oracle.py --planner --brains run imitate    # 계획자, 모방 학습 AI도 같이 (계획자는 느림)
 결과는 results/oracle.csv 에 저장된다 (웹 '학습 그래프' 탭, plot.py에서 사용).
+이미 계산한 신/계획자 점수가 같은 판에 있으면 다시 계산하지 않고 그대로 쓴다 (--fresh로 새로 계산).
 """
 import argparse
 import csv
@@ -65,8 +65,14 @@ def god_score(seed, max_frames=MAX_FRAMES):
 
 def plan(game, x, horizon=PLAN_FRAMES):
     """화면에 보이는 똥만 보고 고른 행동. 보이는 똥은 지금 속도 그대로 떨어진다고 계산한다."""
+    keys = action_keys(game, x, horizon)
+    return max((STAY, LEFT, RIGHT), key=lambda a: keys[a])   # 동점이면 정지 > 왼쪽 > 오른쪽 순
+
+
+def action_keys(game, x, horizon=PLAN_FRAMES):
+    """행동마다 (그 행동을 하면 최대 몇 프레임 버티나, 그때 갈 수 있는 위치 수). 인덱스 = STAY/LEFT/RIGHT"""
     poops = [(p.x, p.y, p.size, p.speed) for p in game.poops]
-    best, best_key = STAY, None
+    keys = [None] * 3
     for action, first in ((STAY, 0), (LEFT, -PLAYER_SPEED), (RIGHT, PLAYER_SPEED)):
         xs = np.array([min(max(x + first, 0), X_MAX)])
         lasted = 0
@@ -78,10 +84,14 @@ def plan(game, x, horizon=PLAN_FRAMES):
             if len(xs) == 0:
                 break
             lasted = t
-        key = (lasted, len(xs))                    # 오래 살수록, 갈 수 있는 곳이 많을수록 좋다
-        if best_key is None or key > best_key:
-            best, best_key = action, key
-    return best
+        keys[action] = (lasted, len(xs))           # 오래 살수록, 갈 수 있는 곳이 많을수록 좋다
+    return keys
+
+
+def safe_actions(keys):
+    """가장 오래 버티는 행동들 = '안전한 행동' (여러 개일 수 있다). [정지, 왼쪽, 오른쪽] 0/1 목록"""
+    longest = max(k[0] for k in keys)
+    return [int(k[0] == longest) for k in keys]
 
 
 def play(seed, choose, max_frames=MAX_FRAMES):
@@ -91,40 +101,49 @@ def play(seed, choose, max_frames=MAX_FRAMES):
     return game.players[0].score
 
 
+def load_previous(path, seeds):
+    """전에 계산한 oracle.csv에서 같은 판의 신/계획자 점수를 꺼낸다 (오래 걸리니까 재사용)"""
+    if not os.path.exists(path):
+        return {}
+    with open(path, newline="") as f:
+        rows = {int(r["seed"]): r for r in csv.DictReader(f)}
+    return {s: rows[s] for s in seeds if s in rows}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--games", type=int, default=20)
-    ap.add_argument("--brain", default="results/run/best_brain.npz")
+    ap.add_argument("--brains", nargs="*", default=["run"], help="비교할 AI들 (results/ 안의 폴더 이름)")
     ap.add_argument("--planner", action="store_true", help="'보이는 것만 아는 계획자'도 측정 (느림)")
+    ap.add_argument("--fresh", action="store_true", help="전에 계산한 신/계획자 점수를 쓰지 않고 새로 계산")
     args = ap.parse_args()
 
-    brain = Brain.load(args.brain) if os.path.exists(args.brain) else None
+    out = os.path.join("results", "oracle.csv")
+    seeds = [TEST_SEED + i for i in range(args.games)]
+    prev = {} if args.fresh else load_previous(out, seeds)
+    brains = {name: Brain.load(os.path.join("results", name, "best_brain.npz")) for name in args.brains}
+    columns = ["god"] + (["planner"] if args.planner else []) + list(brains)
     rows = []
-    for i in range(args.games):
-        seed = TEST_SEED + i
-        god = god_score(seed)
-        planner = play(seed, lambda g, p: plan(g, p.x)) if args.planner else ""
-        ai = play(seed, lambda g, p: brain.act(brain.observe(g, p))) if brain else ""
-        rows.append((seed, god, planner, ai))
-        text = f"{i + 1:2d}판: 신 {god / 60:5.1f}초"
+    for i, seed in enumerate(seeds):
+        old = prev.get(seed, {})
+        row = {"seed": seed}
+        row["god"] = int(old["god"]) if old.get("god") else god_score(seed)
         if args.planner:
-            text += f" | 계획자 {planner / 60:5.1f}초"
-        if brain:
-            text += f" | AI {ai / 60:5.1f}초"
-        print(text, flush=True)
+            row["planner"] = int(old["planner"]) if old.get("planner") else play(seed, lambda g, p: plan(g, p.x))
+        for name, brain in brains.items():
+            row[name] = play(seed, lambda g, p, b=brain: b.act(b.observe(g, p)))
+        rows.append(row)
+        print(f"{i + 1:2d}판: " + " | ".join(f"{c} {row[c] / 60:5.1f}초" for c in columns), flush=True)
 
     print()
-    for col, name in ((1, "신 (미래를 다 앎)"), (2, "계획자 (보이는 것만)"), (3, "학습된 AI")):
-        vals = [r[col] for r in rows if r[col] != ""]
-        if vals:
-            print(f"{name:14s} 평균 {np.mean(vals) / 60:6.1f}초")
-
+    for c in columns:
+        print(f"{c:12s} 평균 {np.mean([r[c] for r in rows]) / 60:6.1f}초")
     os.makedirs("results", exist_ok=True)
-    with open(os.path.join("results", "oracle.csv"), "w", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(["seed", "god", "planner", "ai"])
+    with open(out, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=["seed"] + columns)
+        w.writeheader()
         w.writerows(rows)
-    print("저장: results/oracle.csv")
+    print(f"저장: {out}")
 
 
 if __name__ == "__main__":

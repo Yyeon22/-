@@ -20,6 +20,7 @@ from web_view import live_html, race_html
 
 RUN_DIR = "results/run"
 RANDOM_BASELINE = 253     # 무작위로 움직일 때 평균 생존 프레임 (plot.py와 같은 값)
+BEST_IMITATION = "imitate64"   # 게임 상대·레이스에 쓰는 모방 학습 AI (시험 20판에서 가장 잘한 것)
 
 st.set_page_config(page_title="똥피하기", page_icon="💩", layout="wide")
 
@@ -45,7 +46,8 @@ def lines(df, colors=None, x_title="세대", y_title="초"):
     color = alt.Color("항목:N", sort=list(df.columns), legend=alt.Legend(orient="bottom", title=None, labelLimit=0, columns=2),
                       scale=alt.Scale(domain=list(df.columns), range=colors) if colors else alt.Undefined)
     chart = alt.Chart(data).mark_line().encode(
-        x=alt.X("x:Q", title=x_title), y=alt.Y("y:Q", title=y_title), color=color,
+        x=alt.X("x:Q", title=x_title, axis=alt.Axis(tickMinStep=1, format="d")),   # 세대·라운드는 정수
+        y=alt.Y("y:Q", title=y_title), color=color,
         tooltip=[alt.Tooltip("항목:N"), alt.Tooltip("x:Q", title=x_title), alt.Tooltip("y:Q", title=y_title, format=".1f")])
     st.altair_chart(chart, use_container_width=True)
 
@@ -55,6 +57,34 @@ def read_log(folder):
     return df / 60                                  # 프레임 → 초
 
 
+def ai_label(name):
+    """results/ 폴더 이름 → 화면에 보일 이름"""
+    if name == "run":
+        return "유전 알고리즘 AI"
+    path = os.path.join("results", name, "best_brain.npz")
+    if name.startswith("imitate") and os.path.exists(path):
+        b = load_brain(path)
+        how = "선생님 행동만 정답" if "teacher" in name else "안전한 행동 다 정답"
+        return f"모방 학습 AI ({how}, 센서 {len(b.eye.offsets)}개, 뉴런 {b.w['w1'].shape[1]}개)"
+    return name
+
+
+def brain_size(name):
+    b = load_brain(os.path.join("results", name, "best_brain.npz"))
+    return len(b.eye.offsets), b.w["w1"].shape[1]
+
+
+def imitation_runs():
+    """results/imitate*/ 중 학습이 끝난 것들 (선생님 행동만 정답 → 안전한 행동 다 정답, 그 안에서 크기 순)"""
+    names = [os.path.basename(os.path.dirname(p)) for p in glob.glob("results/imitate*/best_brain.npz")]
+    return sorted(names, key=lambda n: ("teacher" not in n, brain_size(n)))
+
+
+def opponents():
+    """게임 상대로 고를 수 있는 AI: 유전 알고리즘 + 모방 학습(뉴런 수가 같은 기본판)"""
+    return ["run"] + ([BEST_IMITATION] if os.path.exists(f"results/{BEST_IMITATION}/best_brain.npz") else [])
+
+
 st.title("💩 똥피하기 AI")
 tab_game, tab_race, tab_graph = st.tabs(["🎮 게임", "🧬 AI 성장 레이스", "📈 학습 그래프"])
 
@@ -62,7 +92,8 @@ tab_game, tab_race, tab_graph = st.tabs(["🎮 게임", "🧬 AI 성장 레이�
 with tab_game:
     game, guide = st.columns([3, 2])
     with game:
-        st.iframe(live_html(load_brain(os.path.join(RUN_DIR, "best_brain.npz"))), height=840)
+        rival = st.radio("대결 상대", opponents(), format_func=ai_label, horizontal=True)
+        st.iframe(live_html(load_brain(os.path.join("results", rival, "best_brain.npz"))), height=840)
     with guide:
         st.subheader("하는 법")
         st.markdown(
@@ -97,9 +128,13 @@ with tab_race:
             gens = [g for g, _ in snaps]
             picked = st.multiselect("레이스에 내보낼 세대", gens, default=gens,
                                     format_func=lambda g: f"{g}세대")
+            with_imitate = BEST_IMITATION in opponents() and st.checkbox(
+                "모방 학습 AI도 같이 달리기", help="같은 크기의 뇌로, 유전 알고리즘 대신 계획자를 따라 배운 AI")
             st.caption("AI의 눈과 뇌: " + load_brain(snaps[-1][1]).describe())
         with left:
             entries = [(f"{g}세대", load_brain(p)) for g, p in snaps if g in picked]
+            if with_imitate:
+                entries.append(("모방 학습", load_brain(f"results/{BEST_IMITATION}/best_brain.npz")))
             if entries:
                 st.iframe(race_html(entries), height=740)
             else:
@@ -138,24 +173,50 @@ with tab_graph:
             "- 그래서 **부드러운 센서**(경계에서 위험도가 서서히 변함)와 **직전 행동 기억**을 넣었다. "
             "둘 다 넣은 것이 가장 좋았지만 차이는 작았다 → 마지막 학습(300세대)은 이 설정으로 했다.")
 
+    imitations = imitation_runs()
+    if imitations:
+        st.subheader("모방 학습: 계획자를 따라 배우면?")
+        rounds = pd.DataFrame({ai_label(n): pd.read_csv(f"results/{n}/log.csv").set_index("round")["validation"] / 60
+                               for n in imitations})
+        if os.path.exists(os.path.join(RUN_DIR, "log.csv")):
+            rounds["유전 알고리즘 AI (300세대 중 최고)"] = read_log(RUN_DIR)["validation"].max()
+        lines(rounds, x_title="라운드 (0 = 계획자 플레이만 보고 배움)", y_title="처음 보는 판 평균 (초)")
+        st.markdown(
+            "유전 알고리즘 AI와 **똑같은 눈과 뇌**를, 이번에는 '계획자'를 선생님 삼아 지도학습(경사하강법)으로 "
+            "학습시켰다 (`imitate.py`).\n\n"
+            "- **0라운드 (행동 복제)**: 계획자가 플레이한 판에서 '이 장면 → 이 행동' 쌍을 모아 따라 배운다.\n"
+            "- **1라운드부터 (DAgger)**: 계획자 판만 보고 배우면, 학생이 조금만 실수해도 한 번도 못 본 장면이 되어 "
+            "무너진다. 그래서 학생이 직접 플레이하고, 학생이 마주친 장면마다 계획자에게 정답을 물어 데이터에 "
+            "보탠 뒤 다시 배운다.\n"
+            "- **선생님 행동만 정답**으로 가르치면 8초 정도밖에 못 버텼다. 센서를 41개로 늘리거나 뉴런을 64개로 "
+            "늘려도 선생님과 일치율은 90%에서 멈췄다. 알고 보니 선생님 선택의 약 92%는 '둘 이상이 다 안전한' "
+            "순간이라 고르기 나름이었다. 학생은 이 의미 없는 차이를 흉내 내느라 애쓰고, 안전한 길이 하나뿐인 "
+            "'결정적 순간'을 놓쳤다.\n"
+            "- **가장 오래 버티는 행동은 다 정답**으로 바꾸자 3배 이상 좋아졌다 (뉴런 64개: 약 27초). "
+            "그래도 결정적 순간 정답률이 98%에서 멈춰, 한 판에 수백 번 오는 결정적 순간 중 몇 번은 틀리고 죽는다. "
+            "'오래 살기'를 직접 점수로 쓰는 유전 알고리즘(약 38초)을 넘지는 못했다.")
+
     oracle_path = "results/oracle.csv"
     if os.path.exists(oracle_path):
-        st.subheader("AI는 얼마나 잘하는 걸까? 세 선수 비교")
         oc = pd.read_csv(oracle_path)
-        who = {"god": "신 (미래를 다 앎)", "planner": "계획자 (보이는 것만)", "ai": "학습된 AI"}
-        who = {k: v for k, v in who.items() if k in oc and oc[k].notna().all()}
-        cols = st.columns(len(who))
+        keys = ["god", "planner"] + [c for c in oc.columns if c not in ("seed", "god", "planner")]
+        who = {k: {"god": "신 (미래를 다 앎)", "planner": "계획자 (보이는 것만)"}.get(k, ai_label(k))
+               for k in keys if k in oc and oc[k].notna().all()}
+        st.subheader(f"AI는 얼마나 잘하는 걸까? {len(who)}선수 비교")
+        cols = [c for _ in range(0, len(who), 3) for c in st.columns(3)]   # 한 줄에 3명씩
         for col, (k, label) in zip(cols, who.items()):
             col.metric(f"{label} 평균", f"{oc[k].mean() / 60:.1f}초")
         bars = pd.DataFrame([{"판": i + 1, "누가": label, "초": oc[k][i] / 60}
                              for k, label in who.items() for i in range(len(oc))])
-        palette = {"신 (미래를 다 앎)": "#bdbdbd", "계획자 (보이는 것만)": "#1e88e5", "학습된 AI": "#e53935"}
+        extra = iter(["#43a047", "#00acc1", "#8e24aa", "#fb8c00"])
+        palette = {label: {"god": "#bdbdbd", "planner": "#1e88e5", "run": "#e53935"}.get(k) or next(extra)
+                   for k, label in who.items()}
         chart = alt.Chart(bars).mark_bar().encode(
             x=alt.X("판:O", title="판"), xOffset=alt.XOffset("누가:N", sort=list(who.values())),
             y=alt.Y("초:Q", title="버틴 시간 (초)"),
             color=alt.Color("누가:N", sort=list(who.values()),
                             scale=alt.Scale(domain=list(who.values()), range=[palette[v] for v in who.values()]),
-                            legend=alt.Legend(orient="bottom", title=None)),
+                            legend=alt.Legend(orient="bottom", title=None, labelLimit=0, columns=2)),
             tooltip=["판", "누가", alt.Tooltip("초:Q", format=".1f")])
         st.altair_chart(chart, use_container_width=True)
         st.markdown(
@@ -163,5 +224,5 @@ with tab_graph:
             "따라가면 아무리 잘해도 죽는 순간을 정확히 계산할 수 있다. 아직 안 나온 똥까지 아는 '천장'이다 "
             "(333초에서 계산을 멈춤).\n"
             "- **계획자**: AI와 똑같이 화면에 보이는 똥만 알고, 매 프레임 1.5초 앞을 계산해서 움직인다.\n"
-            "- **결론**: 계획자가 AI보다 훨씬 오래 버틴다 → AI가 못 보는 게 아니라, "
-            "작은 신경망 + 유전 알고리즘이 '보이는 정보를 잘 쓰는 법'을 다 배우지 못한 것이 한계다 (`oracle.py`).")
+            "- 계획자가 유전 알고리즘 AI보다 훨씬 오래 버틴다 → AI가 못 보는 게 아니라, "
+            "'보이는 정보를 잘 쓰는 법'을 다 배우지 못한 것이 한계다 (`oracle.py`).")
