@@ -9,6 +9,7 @@ AI의 뇌(가중치 + 센서 설정)는 파이썬으로 학습시킨 .npz 파일
     race_html([(이름, brain)])  AI 성장 레이스: 여러 세대의 AI가 같은 똥을 동시에 피한다
 """
 import json
+from pathlib import Path
 
 import game as G
 
@@ -17,8 +18,25 @@ CONSTS = dict(W=G.WIDTH, H=G.HEIGHT, PW=G.PLAYER_W, PH=G.PLAYER_H, SPEED=G.PLAYE
               JITTER=G.POOP_SIZE_JITTER, SP0=G.SPAWN_START, SPSTEP=G.SPAWN_STEP, SPMIN=G.SPAWN_MIN,
               V0=G.SPEED_START, VSTEP=G.SPEED_STEP, VRAND=G.SPEED_RANDOM)
 
-# 레이스에서 세대마다 쓰는 색 (오래된 세대 → 최근 세대)
-RACE_COLORS = ["#9e9e9e", "#8d6e63", "#43a047", "#00acc1", "#1e88e5", "#8e24aa", "#fb8c00", "#e53935"]
+# 레이스에서 세대마다 쓰는 색 토큰 (ui/tokens.css): 오래된 세대는 어둡게 → 최근 세대는 밝게.
+# 유전 알고리즘 세대가 아닌 AI(모방 학습 등)는 무채색 race-ref-*
+RACE_COLORS = [f"race-{i}" for i in range(1, 7)]
+REF_COLORS = ["race-ref-1", "race-ref-2"]
+
+# 게임 화면도 Streamlit 화면과 같은 토큰·글꼴·스타일시트를 쓴다
+UI = Path(__file__).parent / "ui"
+FONT_LINKS = (
+    '<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
+    '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Host+Grotesk:wght@400;500'
+    '&family=Atkinson+Hyperlegible+Mono:wght@400;500&display=swap">'
+    '<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">')
+
+
+def stylesheet():
+    """ui/tokens.css + ui/base.css + ui/app.css를 하나로 (app.css의 상대 경로 @import는 빼고 직접 붙인다)"""
+    app = "\n".join(line for line in (UI / "app.css").read_text(encoding="utf-8").splitlines()
+                    if not line.startswith('@import url("./'))
+    return "\n".join([(UI / "tokens.css").read_text(encoding="utf-8"), (UI / "base.css").read_text(encoding="utf-8"), app])
 
 # 두 화면이 같이 쓰는 코드: 그림 그리기, 게임 규칙, AI의 눈과 뇌, 1초에 60번 도는 루프
 COMMON = r"""
@@ -26,8 +44,15 @@ const C = __CONSTS__;
 const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
 
 // ---------------- 그림 그리기 ----------------
-function oval(x, y, w, h, color) {
-  ctx.fillStyle = color; ctx.beginPath();
+// 색과 글꼴은 ui/tokens.css의 토큰에서 읽는다: 사람(나) = 호박색, AI = 파란색
+const DPR = Math.min(2, window.devicePixelRatio || 1);          // 레티나 화면에서도 선명하게
+cv.width = C.W * DPR; cv.height = C.H * DPR; ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+const css = getComputedStyle(document.documentElement);
+const T = {}, color = k => T[k] || (T[k] = css.getPropertyValue('--color-' + k).trim());
+const FONT = css.getPropertyValue('--font-body').trim(), MONO = css.getPropertyValue('--font-outlier').trim();
+const font = (size, weight) => `${weight || 400} ${size}px ${FONT}`, mono = (size, weight) => `${weight || 400} ${size}px ${MONO}`;
+function oval(x, y, w, h, fill) {
+  ctx.fillStyle = fill; ctx.beginPath();
   ctx.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2); ctx.fill();
 }
 function rrect(x, y, w, h, r) {
@@ -35,58 +60,94 @@ function rrect(x, y, w, h, r) {
   if (ctx.roundRect) ctx.roundRect(x, y, w, h, r); else ctx.rect(x, y, w, h);
   ctx.fill();
 }
-function drawPoop(x, y, s) {
-  oval(x, y + s * 0.55, s, s * 0.45, '#78481e');
-  oval(x + s * 0.15, y + s * 0.3, s * 0.7, s * 0.4, '#965f2d');
-  oval(x + s * 0.3, y + s * 0.08, s * 0.4, s * 0.32, '#78481e');
+function panel(x, y, w, h) {      // 테마의 패널: 한 단계 밝은 바탕 + 1px 선
+  ctx.fillStyle = color('paper-2'); rrect(x, y, w, h, 10);
+  ctx.strokeStyle = color('rule-2'); ctx.lineWidth = 1; ctx.stroke();
 }
-function drawPlayer(x, y, color, alpha) {
-  ctx.globalAlpha = alpha; ctx.fillStyle = color;
-  ctx.beginPath(); ctx.arc(x + C.PW / 2, y + 12, 11, 0, Math.PI * 2); ctx.fill();
-  rrect(x + 8, y + 22, C.PW - 16, C.PH - 22, 6);
-  ctx.fillStyle = '#000';
+function drawPoop(x, y, s) {
+  oval(x, y + s * 0.55, s, s * 0.45, color('poop'));
+  oval(x + s * 0.15, y + s * 0.3, s * 0.7, s * 0.4, color('poop-2'));
+  oval(x + s * 0.3, y + s * 0.08, s * 0.4, s * 0.32, color('poop'));
+}
+function drawPlayer(x, y, fill, alpha, outline) {
+  ctx.globalAlpha = alpha; ctx.fillStyle = fill; ctx.strokeStyle = fill; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(x + C.PW / 2, y + 12, 11, 0, Math.PI * 2); outline ? ctx.stroke() : ctx.fill();
+  if (outline) { ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x + 9, y + 23, C.PW - 18, C.PH - 24, 6) : ctx.rect(x + 9, y + 23, C.PW - 18, C.PH - 24); ctx.stroke(); }
+  else rrect(x + 8, y + 22, C.PW - 16, C.PH - 22, 6);
+  ctx.fillStyle = outline ? fill : color('paper-3');
   ctx.beginPath(); ctx.arc(x + C.PW / 2 - 4, y + 11, 2, 0, Math.PI * 2); ctx.fill();
   ctx.beginPath(); ctx.arc(x + C.PW / 2 + 4, y + 11, 2, 0, Math.PI * 2); ctx.fill();
   ctx.globalAlpha = 1;
 }
-function drawSensors(px, py, offsets, sensors) {
+function drawSensors(px, py, offsets, sensors) {   // AI의 눈: 위험할수록 빨갛게 차오른다
   const cx = px + C.PW / 2;
   offsets.forEach((off, i) => {
-    const d = sensors[i];
-    ctx.fillStyle = `rgb(${Math.round(255 * d)},${Math.round(200 * (1 - d))},60)`;
-    rrect(cx + off - 11, py - 26, 22, 10, 3);
+    ctx.fillStyle = color('cool-soft'); rrect(cx + off - 11, py - 26, 22, 10, 3);
+    ctx.globalAlpha = sensors[i]; ctx.fillStyle = color('bad'); rrect(cx + off - 11, py - 26, 22, 10, 3);
+    ctx.globalAlpha = 1;
   });
 }
 function background() {
-  ctx.fillStyle = '#c8e6ff'; ctx.fillRect(0, 0, C.W, C.H);
-  ctx.fillStyle = '#78b45a'; ctx.fillRect(0, C.H - 10, C.W, 10);
+  ctx.fillStyle = color('paper-3'); ctx.fillRect(0, 0, C.W, C.H);
+  ctx.fillStyle = color('paper-2'); ctx.fillRect(0, C.H - 10, C.W, 10);
+  ctx.fillStyle = color('rule-2'); ctx.fillRect(0, C.H - 10, C.W, 1);
 }
-function hud(lines) {
-  ctx.fillStyle = '#000'; ctx.font = 'bold 18px sans-serif';
-  lines.forEach((t, i) => ctx.fillText(t, 10, 26 + 24 * i));
+// 왼쪽 위 계기판: [이름, 값, 이름 색] 줄들. 이름은 본문 글꼴, 잰 값은 고정폭 글꼴
+function hud(rows) {
+  rows.forEach(([label, value, tint], i) => {
+    const y = 28 + 22 * i;
+    ctx.fillStyle = tint ? color(tint) : color('muted'); ctx.font = font(13, 500); ctx.fillText(label, 14, y);
+    ctx.fillStyle = color('ink'); ctx.font = mono(15); ctx.fillText(value, 96, y);
+  });
 }
-function banner(text, sub) {
-  ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.fillRect(0, C.H / 2 - 60, C.W, 100);
-  ctx.fillStyle = '#c81e1e'; ctx.font = 'bold 40px sans-serif'; ctx.textAlign = 'center';
-  ctx.fillText(text, C.W / 2, C.H / 2 - 10);
-  ctx.fillStyle = '#000'; ctx.font = '18px sans-serif'; ctx.fillText(sub, C.W / 2, C.H / 2 + 24);
+// 배너 제목 옆 아이콘: trophy = 이긴 쪽 색의 트로피, star = 신기록 별 (tint = 색 토큰 이름)
+function drawIcon(kind, x, y, s, tint) {
+  const P = (u, v) => [x + u * s, y + v * s];
+  ctx.strokeStyle = color(tint); ctx.fillStyle = color(tint); ctx.lineWidth = 2; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  ctx.beginPath();
+  if (kind === 'trophy') {
+    ctx.moveTo(...P(0.28, 0.12)); ctx.lineTo(...P(0.72, 0.12)); ctx.lineTo(...P(0.72, 0.36));
+    ctx.quadraticCurveTo(...P(0.72, 0.6), ...P(0.5, 0.6)); ctx.quadraticCurveTo(...P(0.28, 0.6), ...P(0.28, 0.36)); ctx.closePath();
+    ctx.moveTo(...P(0.28, 0.2)); ctx.quadraticCurveTo(...P(0.08, 0.2), ...P(0.12, 0.36)); ctx.quadraticCurveTo(...P(0.16, 0.46), ...P(0.3, 0.46));
+    ctx.moveTo(...P(0.72, 0.2)); ctx.quadraticCurveTo(...P(0.92, 0.2), ...P(0.88, 0.36)); ctx.quadraticCurveTo(...P(0.84, 0.46), ...P(0.7, 0.46));
+    ctx.moveTo(...P(0.5, 0.6)); ctx.lineTo(...P(0.5, 0.76)); ctx.moveTo(...P(0.32, 0.88)); ctx.lineTo(...P(0.68, 0.88));
+    ctx.moveTo(...P(0.38, 0.76)); ctx.lineTo(...P(0.62, 0.76)); ctx.stroke();
+  } else {
+    for (let i = 0; i < 10; i++) {
+      const r = i % 2 ? 0.2 : 0.44, t = -Math.PI / 2 + i * Math.PI / 5;
+      i ? ctx.lineTo(...P(0.5 + r * Math.cos(t), 0.54 + r * Math.sin(t))) : ctx.moveTo(...P(0.5 + r * Math.cos(t), 0.54 + r * Math.sin(t)));
+    }
+    ctx.closePath(); ctx.fill();
+  }
+  ctx.lineCap = 'butt';
+}
+function banner(text, sub, icon) {
+  const w = 420, h = 104, x = (C.W - w) / 2, y = C.H / 2 - 64, s = 26, gap = 10;
+  panel(x, y, w, h);
+  ctx.font = font(26, 500);
+  const tw = ctx.measureText(text).width, left = C.W / 2 - (tw + (icon ? s + gap : 0)) / 2;
+  if (icon) drawIcon(icon.kind, left, y + 46 - s + 4, s, icon.tint);
+  ctx.fillStyle = color('ink'); ctx.fillText(text, left + (icon ? s + gap : 0), y + 46);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = color('muted'); ctx.font = font(14); ctx.fillText(sub, C.W / 2, y + 76);
   ctx.textAlign = 'left';
 }
 function stageFlash(g) {      // 스테이지가 오르면 1초간 알림
   if (g.frame >= C.STAGE && g.frame % C.STAGE < 60) {
-    ctx.fillStyle = '#c81e1e'; ctx.font = 'bold 44px sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText(`STAGE ${stageOf(g)}!`, C.W / 2, 140); ctx.textAlign = 'left';
+    ctx.globalAlpha = 1 - (g.frame % C.STAGE) / 60;
+    ctx.fillStyle = color('ink'); ctx.font = font(36, 500); ctx.textAlign = 'center';
+    ctx.fillText(`스테이지 ${stageOf(g)}`, C.W / 2, 150); ctx.textAlign = 'left'; ctx.globalAlpha = 1;
   }
 }
 const sec = frames => (frames / 60).toFixed(1) + '초';
 
 // ---------------- game.py 규칙을 그대로 옮긴 것 ----------------
 // 아이템 (웹 전용): g.kinds에 적힌 종류만 나온다. 비어 있으면 아이템 없음 = game.py와 완전히 같다.
-//   🛡️ shield = 먹은 선수만 3초 무적 · ⚡ speed = 먹은 선수만 3초간 1.5배 빠르게 (AI 대결용)
-//   ⏳ slow   = 3초간 모든 똥이 느려짐 (혼자 하기용: 똥은 모두가 같이 피하니 '나만 느리게'는 없다)
+//   방패 shield = 먹은 선수만 3초 무적 · 번개 speed = 먹은 선수만 3초간 1.5배 빠르게 (AI 대결용)
+//   모래시계 slow = 3초간 모든 똥이 느려짐 (혼자 하기용: 똥은 모두가 같이 피하니 '나만 느리게'는 없다)
 const ITEM_EVERY = 480, ITEM_SIZE = 32, ITEM_TIME = 180, ITEM_FALL = 3;   // 8초마다 아이템, 효과 3초
 const SPEED_BOOST = 1.5;
-const ITEM_ICON = {shield: '🛡️', slow: '⏳', speed: '⚡'};
+const ITEM_NAME = {shield: '무적', slow: '느리게', speed: '빠르게'};
 function box(x, y, w, h) { return [Math.trunc(x), Math.trunc(y), Math.trunc(w), Math.trunc(h)]; }
 function overlaps(a, b) { return a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]; }
 function newPlayer() { return {x: C.W / 2 - C.PW / 2, y: C.H - C.PH - 10, alive: true, score: 0, last: 0, fx: {shield: 0, speed: 0}}; }
@@ -135,16 +196,33 @@ function step(g, actions) {
   });
 }
 function drawItems(g) {
-  ctx.font = `${ITEM_SIZE - 4}px sans-serif`; ctx.textBaseline = 'top';
-  g.drops.forEach(d => ctx.fillText(ITEM_ICON[d.kind], d.x, d.y));
-  ctx.textBaseline = 'alphabetic';
+  g.drops.forEach(d => drawItem(d.kind, d.x, d.y, ITEM_SIZE));
 }
-function drawEffects(pl) {      // 무적 = 파란 테두리, 빠르게 = 노란 테두리 (끝날 때쯤 깜빡임)
-  [['shield', '#2196f3', 30], ['speed', '#ffb300', 25]].forEach(([k, color, r]) => {
+function drawItem(kind, x, y, s) {   // 아이템 = 작은 패널 위의 그림: 방패 / 모래시계 / 번개
+  ctx.fillStyle = color('paper-2'); rrect(x, y, s, s, 6);
+  ctx.strokeStyle = color('rule-2'); ctx.lineWidth = 1; ctx.stroke();
+  const P = (u, v) => [x + u * s, y + v * s];
+  ctx.strokeStyle = color('ink'); ctx.fillStyle = color('ink'); ctx.lineWidth = 2; ctx.lineJoin = 'round';
+  ctx.beginPath();
+  if (kind === 'shield') {
+    ctx.moveTo(...P(0.5, 0.18)); ctx.lineTo(...P(0.76, 0.28)); ctx.lineTo(...P(0.76, 0.5));
+    ctx.quadraticCurveTo(...P(0.76, 0.74), ...P(0.5, 0.84)); ctx.quadraticCurveTo(...P(0.24, 0.74), ...P(0.24, 0.5));
+    ctx.lineTo(...P(0.24, 0.28)); ctx.closePath(); ctx.stroke();
+  } else if (kind === 'slow') {
+    ctx.moveTo(...P(0.26, 0.2)); ctx.lineTo(...P(0.74, 0.2)); ctx.moveTo(...P(0.26, 0.8)); ctx.lineTo(...P(0.74, 0.8));
+    ctx.moveTo(...P(0.32, 0.2)); ctx.lineTo(...P(0.68, 0.8)); ctx.moveTo(...P(0.68, 0.2)); ctx.lineTo(...P(0.32, 0.8)); ctx.stroke();
+  } else {
+    [[0.58, 0.14], [0.3, 0.56], [0.48, 0.56], [0.42, 0.86], [0.72, 0.42], [0.53, 0.42]]
+      .forEach(([u, v], i) => i ? ctx.lineTo(...P(u, v)) : ctx.moveTo(...P(u, v)));
+    ctx.closePath(); ctx.fill();
+  }
+}
+function drawEffects(pl) {      // 무적 = 실선 테두리, 빠르게 = 점선 테두리 (끝날 때쯤 깜빡임)
+  [['shield', 30, []], ['speed', 25, [4, 4]]].forEach(([k, r, dash]) => {
     const t = pl.fx[k];
     if (t > 0 && (t > 45 || t % 10 < 5)) {
-      ctx.strokeStyle = color; ctx.lineWidth = 3; ctx.beginPath();
-      ctx.arc(pl.x + C.PW / 2, pl.y + C.PH / 2, r, 0, Math.PI * 2); ctx.stroke();
+      ctx.strokeStyle = color('ink'); ctx.lineWidth = 2; ctx.setLineDash(dash); ctx.beginPath();
+      ctx.arc(pl.x + C.PW / 2, pl.y + C.PH / 2, r, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
     }
   });
 }
@@ -209,9 +287,9 @@ function drawPreference(g, pl) {   // AI가 노리는 아이템: 점선(진할�
   const pref = itemPreference(g, pl);
   if (!pref) return;
   const ax = pl.x + C.PW / 2, ay = pl.y, ix = pref.item.x + ITEM_SIZE / 2, iy = pref.item.y + ITEM_SIZE;
-  ctx.globalAlpha = 0.25 + 0.75 * pref.w; ctx.strokeStyle = '#e63c3c'; ctx.lineWidth = 2; ctx.setLineDash([6, 5]);
+  ctx.globalAlpha = 0.25 + 0.75 * pref.w; ctx.strokeStyle = color('cool'); ctx.lineWidth = 1.5; ctx.setLineDash([6, 5]);
   ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(ix, iy); ctx.stroke(); ctx.setLineDash([]);
-  ctx.fillStyle = '#c81e1e'; ctx.font = 'bold 13px sans-serif'; ctx.textAlign = 'center';
+  ctx.fillStyle = color('cool'); ctx.font = mono(13); ctx.textAlign = 'center';
   ctx.fillText(`선호 ${pref.w.toFixed(2)}`, ix, pref.item.y - 6); ctx.textAlign = 'left'; ctx.globalAlpha = 1;
 }
 
@@ -227,13 +305,9 @@ function runLoop(tick, draw, speed) {
 }
 """
 
-PAGE = r"""<!doctype html><html><head><meta charset="utf-8"><style>
-body { margin: 0; font-family: sans-serif; display: flex; flex-direction: column; align-items: center; }
-canvas { width: 100%; max-width: 480px; border-radius: 8px; outline: none; touch-action: none; }
-.bar { display: flex; gap: 6px; margin: 8px 0; flex-wrap: wrap; justify-content: center; }
-button { font-size: 16px; padding: 6px 14px; border-radius: 6px; border: 1px solid #aaa; background: #fff; cursor: pointer; }
-button.on { background: #ffe08a; }
-</style></head><body>
+PAGE = r"""<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>똥피하기</title>__FONTS__<style>
+__CSS__
+</style></head><body class="game">
 __BODY__
 <script>
 __COMMON__
@@ -243,7 +317,8 @@ __SCRIPT__
 
 def _page(body, script):
     common = COMMON.replace("__CONSTS__", json.dumps(CONSTS))
-    return PAGE.replace("__BODY__", body).replace("__COMMON__", common).replace("__SCRIPT__", script)
+    page = PAGE.replace("__FONTS__", FONT_LINKS).replace("__CSS__", stylesheet())
+    return page.replace("__BODY__", body).replace("__COMMON__", common).replace("__SCRIPT__", script)
 
 
 def _brain_js(brain):
@@ -278,7 +353,7 @@ function unlockAudio() {      // 브라우저는 클릭한 뒤에만 소리를 �
   try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch (e) {}
 }
 
-// 혼자 하기: 🛡️·⏳ 항상 / AI 대결: 🎁 버튼으로 켤 때만 🛡️·⚡ (효과는 먹은 선수만)
+// 혼자 하기: 방패·모래시계 항상 / AI 대결: 아이템 버튼으로 켤 때만 방패·번개 (효과는 먹은 선수만)
 function newGame() { return makeGame(vs ? 2 : 1, vs ? (vsItems ? ['shield', 'speed'] : []) : ['shield', 'slow']); }
 const ai = () => vs ? game.players[0] : null;
 const me = () => vs ? game.players[1] : game.players[0];
@@ -314,26 +389,27 @@ function render() {
   if (a && a.alive) {
     drawPreference(game, a);
     drawSensors(a.x, a.y, AI.eye.offsets, observe(game, a, AI.eye).slice(1));
-    drawEffects(a); drawPlayer(a.x, a.y, '#e63c3c', 1);
+    drawEffects(a); drawPlayer(a.x, a.y, color('cool'), 1);       // AI = 파란색
   }
-  if (m.alive) { drawEffects(m); drawPlayer(m.x, m.y, '#ffc83c', 1); }
-  const lines = [`스테이지 ${stageOf(game)}`];
-  if (a) lines.push(`AI ${sec(a.score)}`);
-  lines.push(`나 ${sec(m.score)}`);
-  if (!vs) lines.push(`최고 기록 ${sec(best)}`);
+  if (m.alive) { drawEffects(m); drawPlayer(m.x, m.y, color('accent'), 1); }   // 나 = 호박색
+  const rows = [['스테이지', String(stageOf(game))]];
+  if (a) rows.push(['AI', sec(a.score), 'cool']);
+  rows.push(['나', sec(m.score), 'accent']);
+  if (!vs) rows.push(['최고 기록', sec(best)]);
   const effects = (who, pl) => ['shield', 'speed'].filter(k => pl.fx[k] > 0)
-    .forEach(k => lines.push(`${who}${ITEM_ICON[k]} ${k === 'shield' ? '무적' : '빠르게'} ${Math.ceil(pl.fx[k] / 60)}`));
+    .forEach(k => rows.push([`${who}${ITEM_NAME[k]}`, `${Math.ceil(pl.fx[k] / 60)}초`]));
   if (a) effects('AI ', a);
   effects(vs ? '나 ' : '', m);
-  if (game.fx.slow > 0) lines.push(`⏳ 느리게 ${Math.ceil(game.fx.slow / 60)}`);
-  hud(lines);
+  if (game.fx.slow > 0) rows.push(['느리게', `${Math.ceil(game.fx.slow / 60)}초`]);
+  hud(rows);
   if (started && !allDead(game)) stageFlash(game);
-  if (!started) banner('클릭해서 시작', !vs ? '🛡️ 무적, ⏳ 느리게 아이템을 먹어 보세요'
-                        : vsItems ? '🛡️ 무적, ⚡ 빠르게 · AI도 가까운 아이템을 노린다' : '← → 키, 버튼, 또는 화면을 끌어서 이동');
+  if (!started) banner('클릭해서 시작', !vs ? '방패는 3초 무적, 모래시계는 3초 느리게'
+                        : vsItems ? '방패는 무적, 번개는 빠르게. AI도 가까운 아이템을 노린다' : '← → 키, 버튼, 또는 화면을 끌어서 이동');
   else if (allDead(game)) {
-    if (newRecord) banner('🎉 신기록!', `${sec(best)} · 클릭 또는 R 키로 다시 시작`);
+    if (newRecord) banner('신기록', `${sec(best)}, 클릭 또는 R 키로 다시 시작`, {kind: 'star', tint: 'accent'});
     else banner(!a ? '게임 오버' : m.score > a.score ? '내가 이겼다!' : m.score < a.score ? 'AI 승리!' : '무승부',
-                '클릭 또는 R 키로 다시 시작');
+                '클릭 또는 R 키로 다시 시작',
+                a && m.score !== a.score ? {kind: 'trophy', tint: m.score > a.score ? 'accent' : 'cool'} : null);
   }
 }
 function restart() { unlockAudio(); game = newGame(); started = true; newRecord = false; cv.focus(); }
@@ -363,29 +439,35 @@ function hold(id, k) {
 }
 hold('left', 'left'); hold('right', 'right');
 const itemsBtn = document.getElementById('items');
-function showItemsBtn() {        // 🎁 버튼은 AI 대결에서만 (혼자 하기는 늘 아이템이 나온다)
-  itemsBtn.style.display = vs ? '' : 'none';
-  itemsBtn.textContent = vsItems ? '🎁 아이템: 켬' : '🎁 아이템: 끔';
-  itemsBtn.classList.toggle('on', vsItems);
+function showItemsBtn() {        // 아이템 버튼은 AI 대결에서만 (혼자 하기는 늘 아이템이 나온다)
+  itemsBtn.hidden = !vs;
+  itemsBtn.querySelector('span').textContent = vsItems ? '아이템 켬' : '아이템 끔';
+  itemsBtn.setAttribute('aria-pressed', vsItems);
 }
 itemsBtn.onclick = () => { vsItems = !vsItems; started = false; game = newGame(); showItemsBtn(); };
 document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => {
   vs = b.dataset.mode === 'vs'; started = false; game = newGame();
-  document.querySelectorAll('[data-mode]').forEach(x => x.classList.toggle('on', x === b));
+  document.querySelectorAll('[data-mode]').forEach(x => x.setAttribute('aria-pressed', x === b));
   showItemsBtn();
 });
 showItemsBtn();
-document.getElementById('mute').onclick = e => { muted = !muted; e.target.textContent = muted ? '🔇' : '🔊'; };
+const muteBtn = document.getElementById('mute');
+const SPEAKER = '<path d="M4 9.5v5h3.5L12 18V6L7.5 9.5H4z"/>';
+muteBtn.onclick = () => {
+  muted = !muted; muteBtn.setAttribute('aria-pressed', muted);
+  muteBtn.querySelector('svg').innerHTML = SPEAKER + (muted ? '<path d="M16 9.5l5 5M21 9.5l-5 5"/>' : '<path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/>');
+};
 game = newGame();
 runLoop(tick, render, () => 1);
 """
 
-LIVE_BODY = """<div class="bar"><button data-mode="vs" class="on">🤖 AI와 대결</button><button data-mode="solo">🙂 혼자 하기</button>
-<button id="items" title="AI 대결에서 아이템 켜기/끄기">🎁 아이템: 끔</button>
-<button id="mute" title="소리 켜기/끄기">🔊</button></div>
-<canvas id="cv" width="480" height="640" tabindex="0"></canvas>
-<div class="bar"><button id="left" style="font-size:22px;padding:10px 40px">◀</button>
-<button id="right" style="font-size:22px;padding:10px 40px">▶</button></div>"""
+LIVE_BODY = """<div class="bar bar--split">
+<div class="seg" role="group" aria-label="모드"><button type="button" class="btn" data-mode="vs" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="8" width="14" height="11" rx="2.5"/><path d="M12 8V5M9.5 13h.01M14.5 13h.01M9.5 16h5"/><circle cx="12" cy="4" r="1"/></svg>AI와 대결</button><button type="button" class="btn" data-mode="solo" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c.8-3.6 3.6-5.5 7-5.5s6.2 1.9 7 5.5"/></svg>혼자 하기</button></div>
+<div class="bar__end"><button type="button" class="btn btn--toggle" id="items" aria-pressed="false" title="AI 대결에서 아이템 켜기/끄기"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="9" width="16" height="4" rx="1"/><path d="M5.5 13v7h13v-7M12 9v11M12 9c-1.2-3.3-5.5-3.6-5.5-1.2 0 1.2 1.6 1.2 5.5 1.2zM12 9c1.2-3.3 5.5-3.6 5.5-1.2 0 1.2-1.6 1.2-5.5 1.2z"/></svg><span>아이템 끔</span></button>
+<button type="button" class="btn btn--icon" id="mute" aria-pressed="false" aria-label="소리 끄기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18V6L7.5 9.5H4z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></svg></button></div></div>
+<canvas id="cv" width="480" height="640" tabindex="0" aria-label="게임 화면. 클릭해서 시작하고 왼쪽, 오른쪽 화살표 키로 움직입니다"></canvas>
+<div class="bar pad"><button type="button" class="btn" id="left" aria-label="왼쪽으로"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+<button type="button" class="btn" id="right" aria-label="오른쪽으로"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button></div>"""
 
 
 def live_html(brain):
@@ -405,57 +487,60 @@ function tick() {
 function render() {
   background();
   game.poops.forEach(p => drawPoop(p.x, p.y, p.size));
-  RACERS.forEach((r, i) => { const p = game.players[i]; if (p.alive) drawPlayer(p.x, p.y, r.color, 0.9); });
-  ctx.font = 'bold 12px sans-serif'; ctx.textAlign = 'center';
+  RACERS.forEach((r, i) => { const p = game.players[i]; if (p.alive) drawPlayer(p.x, p.y, color(r.color), 0.95, r.ref === 1); });
+  ctx.font = font(12, 500); ctx.textAlign = 'center';
   RACERS.forEach((r, i) => {          // 머리 위 이름표: 다른 AI와 떨어져 있을 때만 (뭉쳐 있으면 순위표 색으로 구분)
     const p = game.players[i]; if (!p.alive) return;
     const crowded = game.players.some((q, j) => j !== i && q.alive && Math.abs(q.x - p.x) < 40);
-    if (!crowded) { ctx.fillStyle = r.color; ctx.fillText(r.label, p.x + C.PW / 2, p.y - 6); }
+    if (!crowded) { ctx.fillStyle = color('ink-2'); ctx.fillText(r.label, p.x + C.PW / 2, p.y - 6); }
   });
   ctx.textAlign = 'left';
-  hud([`스테이지 ${stageOf(game)}`, `${sec(game.frame)}`, `배속 x${speed}`]);
+  hud([['스테이지', String(stageOf(game))], ['시간', sec(game.frame)], ['배속', `x${speed}`]]);
 
-  // 오른쪽 위 순위표: 오래 버틴 순
+  // 오른쪽 위 순위표: 오래 버틴 순. 탈락한 AI는 흐리게 + 기록에 줄
   const order = RACERS.map((r, i) => i).sort((a, b) => game.players[b].score - game.players[a].score);
-  const bx = C.W - 170, by = 10, rowH = 22;
-  ctx.fillStyle = 'rgba(255,255,255,0.85)'; rrect(bx, by, 160, 12 + rowH * RACERS.length, 6);
-  ctx.font = 'bold 14px sans-serif';
+  const bw = 196, bx = C.W - bw - 10, by = 10, rowH = 24;
+  ctx.globalAlpha = 0.94; panel(bx, by, bw, 14 + rowH * RACERS.length); ctx.globalAlpha = 1;
   order.forEach((i, rank) => {
-    const r = RACERS[i], p = game.players[i], y = by + 22 + rowH * rank;
-    ctx.fillStyle = r.color; rrect(bx + 8, y - 11, 12, 12, 3);
-    ctx.fillStyle = p.alive ? '#000' : '#999';
-    ctx.fillText(`${rank + 1}. ${r.label}`, bx + 26, y);
-    ctx.textAlign = 'right'; ctx.fillText(p.alive ? sec(p.score) : `✖ ${sec(p.score)}`, bx + 152, y); ctx.textAlign = 'left';
+    const r = RACERS[i], p = game.players[i], y = by + 25 + rowH * rank;
+    ctx.fillStyle = color(r.color); ctx.strokeStyle = color(r.color); ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(bx + 16, y - 4, 4.5, 0, Math.PI * 2); r.ref === 1 ? ctx.stroke() : ctx.fill();
+    ctx.fillStyle = color('muted'); ctx.font = mono(13); ctx.fillText(String(rank + 1), bx + 28, y);
+    ctx.fillStyle = color(p.alive ? 'ink' : 'muted'); ctx.font = font(13, 500); ctx.fillText(r.label, bx + 44, y);
+    ctx.font = mono(13); ctx.textAlign = 'right'; ctx.fillText(sec(p.score), bx + bw - 12, y); ctx.textAlign = 'left';
+    if (!p.alive) { const tw = ctx.measureText(sec(p.score)).width; ctx.fillRect(bx + bw - 12 - tw, y - 4, tw, 1); }
   });
   if (started && !allDead(game)) stageFlash(game);
   if (!started) banner('클릭해서 레이스 시작', '여러 세대의 AI가 똑같은 똥을 동시에 피합니다');
-  else if (allDead(game)) banner(`🏆 ${RACERS[order[0]].label} 우승!`, `${sec(game.players[order[0]].score)} 버팀 · 클릭해서 다시`);
+  else if (allDead(game)) banner(`${RACERS[order[0]].label} 우승`, `${sec(game.players[order[0]].score)} 버팀, 클릭해서 다시`,
+                                 {kind: 'trophy', tint: RACERS[order[0]].color});
 }
 function restart() { game = makeGame(RACERS.length); started = true; }
 cv.addEventListener('pointerdown', () => { if (!started || allDead(game)) restart(); });
 document.getElementById('again').onclick = restart;
 document.querySelectorAll('[data-speed]').forEach(b => b.onclick = () => {
   speed = Number(b.dataset.speed);
-  document.querySelectorAll('[data-speed]').forEach(x => x.classList.toggle('on', x === b));
+  document.querySelectorAll('[data-speed]').forEach(x => x.setAttribute('aria-pressed', x === b));
 });
 runLoop(tick, render, () => speed);
 """
 
-RACE_BODY = """<div class="bar"><button id="again">🔄 새 레이스</button>
-<button data-speed="1" class="on">x1</button><button data-speed="2">x2</button>
-<button data-speed="4">x4</button><button data-speed="8">x8</button></div>
-<canvas id="cv" width="480" height="640"></canvas>"""
+RACE_BODY = """<div class="bar bar--split"><button type="button" class="btn" id="again"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4.2h-4.2"/></svg>새 레이스</button>
+<div class="seg" role="group" aria-label="배속"><button type="button" class="btn" data-speed="1" aria-pressed="true">x1</button><button type="button" class="btn" data-speed="2" aria-pressed="false">x2</button><button type="button" class="btn" data-speed="4" aria-pressed="false">x4</button><button type="button" class="btn" data-speed="8" aria-pressed="false">x8</button></div></div>
+<canvas id="cv" width="480" height="640" aria-label="AI 성장 레이스 화면. 클릭해서 레이스를 시작합니다"></canvas>"""
 
 
-def race_html(entries):
-    """entries: [(이름표, Brain), ...] 오래된 세대부터"""
+def race_html(entries, references=()):
+    """entries: [(이름표, Brain), ...] 오래된 세대부터 / references: 세대가 아닌 AI [(이름표, Brain), ...]"""
     n, k = len(entries), len(RACE_COLORS)
     if n == 1:
         colors = [RACE_COLORS[-1]]
-    elif n <= k:                                     # 팔레트에서 고르게 뽑기 (마지막 세대 = 빨강)
+    elif n <= k:                                     # 어두운 색 → 밝은 색을 고르게 뽑기 (마지막 세대 = 가장 밝게)
         colors = [RACE_COLORS[round(i * (k - 1) / (n - 1))] for i in range(n)]
     else:
-        colors = [RACE_COLORS[i % k] for i in range(n)]
-    racers = [dict(label=label, color=color, **_brain_js(brain))
+        colors = [RACE_COLORS[i * k // n] for i in range(n)]
+    racers = [dict(label=label, color=color, ref=0, **_brain_js(brain))
               for (label, brain), color in zip(entries, colors)]
+    racers += [dict(label=label, color=REF_COLORS[i % 2], ref=i % 2 + 1, **_brain_js(brain))
+               for i, (label, brain) in enumerate(references)]
     return _page(RACE_BODY, RACE_SCRIPT.replace("__RACERS__", json.dumps(racers)))
