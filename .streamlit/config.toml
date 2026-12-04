@@ -1,0 +1,23 @@
+# Console theme (ui/tokens.css): Streamlit needs the colours as hex, converted from the OKLCH tokens.
+[theme]
+base = "dark"
+primaryColor = "#f7b83d"             # --color-accent
+backgroundColor = "#0d1013"          # --color-paper
+secondaryBackgroundColor = "#15191c" # --color-paper-2
+textColor = "#eceff2"                # --color-ink
+borderColor = "#2d3135"              # --color-rule
+linkColor = "#eceff2"
+codeBackgroundColor = "#06080b"      # --color-paper-3
+codeTextColor = "#c3c8cc"            # --color-ink-2
+showWidgetBorder = true
+baseRadius = "6px"
+buttonRadius = "6px"
+font = "Host Grotesk, Pretendard Variable, Pretendard, sans-serif"
+headingFont = "Host Grotesk, Pretendard Variable, Pretendard, sans-serif"
+headingFontWeights = [500, 500, 500, 500, 500, 500]
+codeFont = "Atkinson Hyperlegible Mono, monospace"
+blueColor = "#6ebcfc"                # --color-cool
+yellowColor = "#f7b83d"              # --color-accent
+
+[client]
+toolbarMode = "minimal"
